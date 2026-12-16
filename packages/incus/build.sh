@@ -6,7 +6,7 @@ dnf -y install epel-release
 dnf -y install rpm-build rpm-sign gcc gcc-c++ make autoconf automake libtool \
   libuv-devel lz4-devel sqlite-devel libacl-devel libcap-devel libseccomp-devel \
   systemd systemd-devel lxc-devel golang gettext systemd-rpm-macros \
-  python3 curl gnupg2 xz tar findutils diffutils shadow-utils
+  python3 curl-minimal gnupg2 xz tar findutils diffutils shadow-utils
 work=/build
 top=$work/rpmbuild
 mkdir -p "$top"/{SOURCES,SPECS,RPMS,SRPMS}
@@ -50,7 +50,7 @@ if tar -tf "$top/SOURCES/$archive" > "$work/files" && grep -q "^incus-$src_versi
 fi
 useradd -m builder
 chown -R builder:builder "$work"
-runuser -u builder -- rpmbuild -ba --define "_topdir $top" "$top/SPECS/incus.spec"
+runuser -u builder -- rpmbuild -ba --define "_topdir $top" --define "dist .el$EL_VERSION" "$top/SPECS/incus.spec"
 # Test dependencies and installed executables on the actual target EL image.
 mapfile -t rpms < <(find "$top/RPMS" -name '*.rpm')
 test "${#rpms[@]}" -gt 0
