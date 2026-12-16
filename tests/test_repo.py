@@ -7,7 +7,7 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from repo import choose_versions
+from repo import choose_versions, available_releases
 from pages import rewrite_primary, COMMON, REPOMD, sha
 
 
@@ -23,6 +23,19 @@ class PlanningTest(unittest.TestCase):
             "lts": ("7.0.10", 1), "latest": ("7.7.0", 1), "testing": ("7.7.0", 2)})
         recipe["testing"] = None
         self.assertEqual(choose_versions(recipe, releases)["testing"], ("7.7.0", 1))
+
+
+class PlatformReleaseTest(unittest.TestCase):
+    def test_incomplete_el_does_not_block_other_el(self):
+        targets = [
+            dict(package="incus", version="7.7.0", release=1, tag="incus-v7.7.0-r1-el9",
+                 platforms=[{"el":"9","arch":"x86_64"}], channels=["latest"]),
+            dict(package="incus", version="7.7.0", release=1, tag="incus-v7.7.0-r1-el10",
+                 platforms=[{"el":"10","arch":"x86_64"}], channels=["latest"]),
+        ]
+        result = available_releases(targets, {"incus-v7.7.0-r1-el10","incus-v7.6.0-r1-el9"})
+        self.assertEqual({r["tag"] for r in result}, {"incus-v7.7.0-r1-el10","incus-v7.6.0-r1-el9"})
+        self.assertEqual(len(available_releases(targets, {"incus-v7.7.0-r1-el10"})),1)
 
 
 class MetadataTest(unittest.TestCase):

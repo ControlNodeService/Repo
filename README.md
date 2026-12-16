@@ -124,7 +124,7 @@ Daily schedule: 03:27 UTC. Recipe or script changes also trigger builds.
 1. Resolve versions and freeze a native build matrix.
 2. Build and smoke-test missing RPMs in AlmaLinux containers without signing or write privileges.
 3. Generate a new temporary OpenPGP key inside the GitHub-hosted publishing job.
-4. Sign complete RPM releases, sign each manifest using Sigstore keyless signing,
+4. Sign complete per-EL RPM releases, sign each manifest using Sigstore keyless signing,
    and publish the manifest, its signature bundle, public key and RPM/SRPM assets.
 5. Verify the Sigstore identity and manifest checksums for every selected release.
    Verify RPM signatures against each release's authenticated public key.

@@ -6,7 +6,7 @@ dnf -y install epel-release
 dnf -y install rpm-build rpm-sign gcc gcc-c++ make autoconf automake libtool \
   libuv-devel lz4-devel sqlite-devel libacl-devel libcap-devel libseccomp-devel \
   systemd systemd-devel lxc-devel golang gettext systemd-rpm-macros \
-  python3 curl-minimal gnupg2 xz tar findutils diffutils shadow-utils
+  python3 curl-minimal gnupg2 xz tar findutils diffutils shadow-utils patchelf
 work=/build
 top=$work/rpmbuild
 mkdir -p "$top"/{SOURCES,SPECS,RPMS,SRPMS}

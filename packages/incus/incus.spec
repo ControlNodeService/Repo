@@ -13,7 +13,7 @@ Source3: upstream.asc
 BuildRequires: gcc, gcc-c++, make, autoconf, automake, libtool
 BuildRequires: pkgconfig(libuv), pkgconfig(liblz4), pkgconfig(sqlite3)
 BuildRequires: pkgconfig(libacl), pkgconfig(libcap), pkgconfig(libseccomp), pkgconfig(libudev), pkgconfig(lxc) >= 6.0.0
-BuildRequires: golang, gettext, systemd-rpm-macros
+BuildRequires: golang, gettext, systemd-rpm-macros, patchelf
 Requires: iproute, attr, dnsmasq, iptables, nftables, ebtables, lxcfs, rsync, shadow-utils
 Requires: squashfs-tools, tar, xdelta, xz, skopeo, lxc >= 6.0.0
 Requires: (container-selinux >= 2.245.0 if selinux-policy)
@@ -64,6 +64,9 @@ make build-mo
 install -d %{buildroot}%{_bindir} %{buildroot}%{_libdir}/incus
 install -m0755 bin/* %{buildroot}%{_bindir}/
 cp -a vendor/raft/.libs/libraft.so.* vendor/cowsql/.libs/libcowsql.so.* %{buildroot}%{_libdir}/incus/
+# libtool injects build-tree RUNPATHs when linking bundled shared libraries.
+# Replace them with the installed private library directory, never suppress RPM checks.
+find %{buildroot}%{_libdir}/incus -type f -name '*.so.*' -exec patchelf --set-rpath %{_libdir}/incus '{}' \\;
 install -D -m0644 %{SOURCE1} %{buildroot}%{_unitdir}/incus.service
 install -D -m0644 incus.bash %{buildroot}%{_datadir}/bash-completion/completions/incus
 install -D -m0644 incus.zsh %{buildroot}%{_datadir}/zsh/site-functions/_incus

@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import sys
 from pathlib import Path
 from urllib.parse import quote
 
@@ -78,15 +79,15 @@ def plan(args):
         for channel, (version, release) in choose_versions(recipe, api_list(f"repos/{recipe['upstream']}/releases")).items():
             if release < 1:
                 raise ValueError("Invalid packaging revision")
-            tag = f"{name}-v{version}-r{release}"
-            if tag not in selected:
-                platforms = [{"el": el, "arch": arch}
-                             for el in recipe["platforms"]["el"] for arch in recipe["platforms"]["arch"]]
-                if not platforms or any(p["el"] not in ("9", "10") or p["arch"] not in RUNNERS for p in platforms):
-                    raise ValueError("Invalid recipe platform")
-                selected[tag] = dict(package=name, version=version, release=release, tag=tag,
-                                     platforms=platforms, channels=[])
-            selected[tag]["channels"].append(channel)
+            for el in recipe["platforms"]["el"]:
+                tag = f"{name}-v{version}-r{release}-el{el}"
+                if tag not in selected:
+                    platforms = [{"el": el, "arch": arch} for arch in recipe["platforms"]["arch"]]
+                    if not platforms or any(p["el"] not in ("9", "10") or p["arch"] not in RUNNERS for p in platforms):
+                        raise ValueError("Invalid recipe platform")
+                    selected[tag] = dict(package=name, version=version, release=release, tag=tag,
+                                         platforms=platforms, channels=[])
+                selected[tag]["channels"].append(channel)
     if not selected:
         raise ValueError("No package recipes")
     builds = []
@@ -175,16 +176,25 @@ def publish(args):
         current = existing.get(tag)
         if current and not current["draft"]:
             continue
+        # Publish each complete EL group independently. A failed platform never becomes a partial release.
+        selections = []
+        for platform in target["platforms"]:
+            expected = {k: target[k] for k in ("package", "version", "release")} | platform
+            matches = [p.parent for p in infos if all(json.loads(p.read_text()).get(k) == v for k, v in expected.items())]
+            if len(matches) > 1:
+                raise ValueError(f"Duplicate build artifacts: {expected}")
+            if not matches:
+                break
+            selections.append(matches[0])
+        if len(selections) != len(target["platforms"]):
+            print(f"Skipping incomplete EL release {tag}; previous published version remains available")
+            continue
         with tempfile.TemporaryDirectory() as temp:
             tmp = Path(temp)
             db = rpmdb(args.gpg_key, tmp)
             assets = []
-            for platform in target["platforms"]:
+            for platform, root in zip(target["platforms"], selections):
                 expected = {k: target[k] for k in ("package", "version", "release")} | platform
-                matches = [p.parent for p in infos if all(json.loads(p.read_text()).get(k) == v for k, v in expected.items())]
-                if len(matches) != 1:
-                    raise ValueError(f"Expected exactly one artifact for {expected}; found {matches}")
-                root = matches[0]
                 paths = sorted(root.rglob("*.rpm"))
                 if not any(p.name.endswith(".src.rpm") for p in paths) or not any(not p.name.endswith(".src.rpm") for p in paths):
                     raise ValueError(f"Missing binary or source RPMs: {expected}")
@@ -227,6 +237,35 @@ def publish(args):
             print(f"Published {tag}")
 
 
+def available_releases(targets, published):
+    """Use the newest complete available release for each desired EL/channel."""
+    selected = {}
+    for target in targets:
+        el = target["platforms"][0]["el"]
+        prefix = re.escape(target["package"])
+        pattern = re.compile(rf"{prefix}-v([0-9]+\.[0-9]+\.[0-9]+)-r([1-9][0-9]*)-el{el}")
+        desired = (version_key(target["version"]), target["release"])
+        candidates = []
+        for tag in published:
+            match = pattern.fullmatch(tag)
+            if match:
+                v, rev = match.groups()
+                rank = (version_key(v), int(rev))
+                if rank <= desired:
+                    candidates.append((rank, v, int(rev), tag))
+        for channel in target["channels"]:
+            eligible = [c for c in candidates if channel != "lts" or c[0][0][:2] == desired[0][:2]]
+            if not eligible:
+                print(f"No complete release yet for {target['package']} EL{el} {channel}", file=sys.stderr)
+                continue
+            _, version, release, tag = max(eligible)
+            if tag not in selected:
+                selected[tag] = target | dict(version=version, release=release, tag=tag, channels=[])
+            if channel not in selected[tag]["channels"]:
+                selected[tag]["channels"].append(channel)
+    return list(selected.values())
+
+
 def catalog(args):
     frozen = json.loads(Path(args.plan).read_text())
     repo = frozen["repository"]
@@ -234,7 +273,8 @@ def catalog(args):
     output = Path(args.download_dir).resolve()
     output.mkdir(parents=True, exist_ok=True)
     packages = []
-    for target in frozen["releases"]:
+    published = {r["tag_name"] for r in api_list(f"repos/{repo}/releases") if not r["draft"]}
+    for target in available_releases(frozen["releases"], published):
         tag = target["tag"]
         folder = output / tag
         folder.mkdir(exist_ok=True)
