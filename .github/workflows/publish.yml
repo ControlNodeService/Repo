@@ -1,4 +1,4 @@
-name: Build RPM packages
+name: Build and publish RPM repository
 on:
   workflow_dispatch:
   schedule:
@@ -12,7 +12,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: controlnode-repo-build
+  group: controlnode-repo-publish
   cancel-in-progress: false
 jobs:
   plan:
@@ -37,7 +37,7 @@ jobs:
         with:
           name: frozen-plan
           path: plan.json
-          retention-days: 7
+          retention-days: 2
   build:
     needs: plan
     if: needs.plan.outputs.has_builds == 'true'
@@ -64,5 +64,105 @@ jobs:
           name: rpm-${{ matrix.tag }}-el${{ matrix.el }}-${{ matrix.arch }}
           path: out/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 2
           compression-level: 0
+
+  publish:
+    needs: [plan, build]
+    if: |
+      always() && github.ref == 'refs/heads/main' &&
+      needs.plan.result == 'success' &&
+      (needs.build.result == 'success' || needs.build.result == 'skipped')
+    runs-on: ubuntu-24.04
+    outputs:
+      changed: ${{ steps.selection.outputs.changed }}
+    permissions:
+      contents: write
+      pages: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: frozen-plan
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: needs.plan.outputs.has_builds == 'true'
+        with:
+          pattern: rpm-*
+          path: artifacts
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # pinned installer, cosign v3.1.5
+      - name: Install RPM and metadata tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm createrepo-c gnupg
+      - name: Generate disposable OpenPGP key on the runner
+        run: |
+          export GNUPGHOME="$RUNNER_TEMP/controlnode-gnupg"
+          install -d -m0700 "$GNUPGHOME"
+          gpg --batch --pinentry-mode loopback --passphrase '' --quick-generate-key "ControlNo.de Repo CI $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" rsa3072 sign 0
+          fingerprint=$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1=="fpr"{print $10;exit}')
+          [[ "$fingerprint" =~ ^[A-F0-9]{40}$ ]]
+          echo "GNUPGHOME=$GNUPGHOME" >> "$GITHUB_ENV"
+          echo "FINGERPRINT=$fingerprint" >> "$GITHUB_ENV"
+      - name: Sign packages and authenticate release manifests with Sigstore
+        if: needs.plan.outputs.has_builds == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/repo.py publish --plan plan.json --artifacts artifacts --gpg-key "$FINGERPRINT"
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d
+        id: pages
+      - name: Check whether Pages needs new metadata
+        id: selection
+        env:
+          BASE_URL: ${{ steps.pages.outputs.base_url }}
+          HAS_BUILDS: ${{ needs.plan.outputs.has_builds }}
+        run: |
+          hash=$(python3 -c 'import hashlib,json,os; p=json.load(open("plan.json")); print(hashlib.sha256(json.dumps({"base":os.environ["BASE_URL"],"releases":p["releases"]},sort_keys=True).encode()).hexdigest())')
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+          previous=$(curl -fsSL --max-time 20 "$BASE_URL/selection.sha256" || true)
+          if [[ "$HAS_BUILDS" != true && "$GITHUB_EVENT_NAME" == schedule && "$hash" == "$previous" ]]; then
+            echo changed=false >> "$GITHUB_OUTPUT"
+          else
+            echo changed=true >> "$GITHUB_OUTPUT"
+          fi
+      - name: Verify the keyless manifests and prepare the catalog
+        if: steps.selection.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_URL: ${{ steps.pages.outputs.base_url }}
+        run: python3 scripts/repo.py catalog --plan plan.json --download-dir downloads --output catalog.json --base-url "$BASE_URL" --gpg-key "$FINGERPRINT"
+      - name: Sign metadata and authenticate the public keyring
+        if: steps.selection.outputs.changed == 'true'
+        env:
+          SELECTION: ${{ steps.selection.outputs.hash }}
+        run: |
+          python3 scripts/pages.py --catalog catalog.json --output site --gpg-key "$FINGERPRINT"
+          printf '%s\n' "$SELECTION" > site/selection.sha256
+          if grep -rIl -- 'BEGIN PGP PRIVATE KEY BLOCK' site | grep .; then
+            echo 'Unexpected private key in Pages' >&2
+            exit 1
+          fi
+      - name: Discard temporary signing identity
+        if: always()
+        run: |
+          GNUPGHOME="$RUNNER_TEMP/controlnode-gnupg" gpgconf --kill all
+          rm -rf "$RUNNER_TEMP/controlnode-gnupg"
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9
+        if: steps.selection.outputs.changed == 'true'
+        with:
+          path: site
+  deploy:
+    needs: publish
+    if: needs.publish.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346
+        id: deployment

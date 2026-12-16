@@ -3,9 +3,9 @@
 Public RPM packaging for Enterprise Linux 9 and 10, initially for Incus.
 Binary and source RPMs are stored in GitHub Releases. GitHub Pages contains
 only signed repository metadata, public keys, configuration files, and an
-installation page. GitHub Actions builds packages without access to any private
-signing key. Signing and publication run on a trusted administrator-controlled
-workstation.
+installation page. GitHub Actions performs builds, signing, publication and deployment. No
+administrator-operated signing server, long-lived private key or Actions Secret
+is required.
 
 **Status:** initial packaging and build automation. Check the
 [Actions](https://github.com/ControlNodeService/Repo/actions) and
@@ -37,64 +37,52 @@ nested container or VM operation.
 ## Installation (after first successful publication)
 
 The default site is https://controlnodeservice.github.io/Repo/.
-For example, to install from LTS on AlmaLinux 10:
+
+Each publishing run generates a disposable OpenPGP key in its temporary runner.
+RPMs and repomd.xml retain native OpenPGP signatures. An OIDC-backed Sigstore
+signature binds each release manifest and the active public keyring to the
+main-branch publication workflow. Neither the temporary key nor any other
+private key is exported to GitHub storage.
+
+On a client, install Cosign v3 from a trusted distribution. Review and run
+the keyring refresh script from this repository. This verifies the exact
+GitHub workflow identity before trusting the current public keyring.
 
 ```sh
 sudo dnf install -y epel-release dnf-plugins-core
 sudo dnf config-manager --set-enabled crb
-sudo curl -fsSL https://controlnodeservice.github.io/Repo/controlnode-lts-el10.repo \
-  -o /etc/yum.repos.d/controlnode.repo
+bash scripts/refresh-keyring.sh https://controlnodeservice.github.io/Repo lts 10
 sudo dnf install incus
 sudo systemctl enable --now incus
 sudo incus admin init
 ```
 
-The installation page lists the signing fingerprint and the six .repo files
-(channel × EL release; DNF expands `$basearch`). Compare the fingerprint
-with the administrator's trusted copy before accepting a new signing key.
-Choose one channel per host. EL9 uses the el9 file.
+Use EL9 or EL10 and lts/latest/testing as appropriate. Before later updates,
+run `bash scripts/refresh-keyring.sh` (or pass your custom Pages URL).
+The script can be distributed with Ansible to existing RPM clients.
+It only refreshes authenticated public keys; it does not operate a service.
 
-The RPM includes Incus daemon/client/guest agent/migration tools and private
-shared raft and cowsql libraries. The upstream source and its signature
-are included in the SRPM. Additional storage/network/VM tools are optional
-and should match the intended deployment. Incus administrators have
-root-equivalent privileges; grant incus-admin membership only when needed.
+DNF keeps both gpgcheck and repo_gpgcheck enabled. The repo configuration
+references a local verified public keyring rather than importing a new key
+from the repository URL without checking its provenance.
+The current metadata key changes when new metadata is published. When there
+is no relevant version or channel change, the scheduled workflow skips
+metadata publication. Old RPM release keys are included while those
+releases remain selected. A compromised publishing workflow could still
+produce malicious packages; protect the default branch and its workflow.
 
 ## Initial administrator setup
 
-The signing key stays on your own workstation or trusted signing server.
-**Never upload a private signing key to GitHub, including Actions Secrets.**
-The GitHub repository stores recipes, public keys and signed distributable files.
+Enable GitHub Pages with **GitHub Actions** as the source in
+[Pages settings](https://github.com/ControlNodeService/Repo/settings/pages).
+All build and publishing credentials are supplied automatically by GitHub;
+the Sigstore signer uses GitHub Actions' OIDC identity. No Actions Secrets,
+PAT, external signing server or SSH key upload is needed.
+The public repository and keyring can be downloaded without GitHub login.
 
-On a trusted unprivileged AlmaLinux workstation or equivalent, install
-`gh`, `git`, `gnupg2`, `rpm`, `rpm-sign`, `createrepo_c`, and `python3`.
-Authenticate the GitHub CLI locally with permission to publish releases,
-push the metadata branch and configure Pages. Set your local Git commit identity.
-Create a separate local RPM GPG signing identity if you do not already have one:
-
-```sh
-bash scripts/setup.sh
-```
-
-Keep that key in your own GnuPG keyring and retain a protected offline backup.
-Once the [build workflow](https://github.com/ControlNodeService/Repo/actions)
-succeeds, publish its artifacts with:
-
-```sh
-bash scripts/publish-local.sh RUN_ID FULL_GPG_FINGERPRINT
-```
-
-The publisher downloads the exact successful main-branch workflow's artifacts,
-signs RPMs and metadata using the local GnuPG agent, publishes Releases,
-and pushes the signed static site to the dedicated `gh-pages` branch.
-It configures GitHub Pages to serve that branch. No private signing
-material is transferred to GitHub. It can also be run by a scheduled job on
-a trusted signing host with appropriate local authentication; unattended signing
-requires a local signing agent or hardware-backed signer configured by the operator.
-
-For `repo.controlno.de`, set the Pages custom domain and create the DNS
-CNAME pointing at `controlnodeservice.github.io`. Enable HTTPS when
-available. The local publisher reads the configured Pages base URL automatically.
+For `repo.controlno.de`, set the custom domain and DNS CNAME pointing to
+`controlnodeservice.github.io`. Enable HTTPS when available. The workflow
+reads the configured Pages base URL automatically.
 
 ## Packaging additional software
 
@@ -131,34 +119,31 @@ RPM with different content under the same version and release.
 
 ## Release pipeline
 
-The daily build schedule runs at 03:27 UTC. A push to the package recipes or
-scripts also triggers builds.
+Daily schedule: 03:27 UTC. Recipe or script changes also trigger builds.
 
-1. Resolve stable/LTS/testing versions and freeze a build plan.
-2. Build missing releases on native x86_64 and arm64 runners in AlmaLinux 9
-   or 10 containers. Hosted build jobs have read-only permissions and no
-   private signing keys.
-3. On your own trusted signing workstation, run the local publisher for a
-   successful build. It signs and verifies the RPMs, creates complete draft
-   Releases and publishes them with signed manifests.
-4. Download and verify release assets against the signed manifest. Generate
-   compressed primary/filelists/other metadata with release URLs in the
-   location base. Sign each repomd.xml locally.
-5. Publish the signed metadata to the gh-pages branch after generation
-   succeeds. GitHub Pages serves the already-signed static files.
+1. Resolve versions and freeze a native build matrix.
+2. Build and smoke-test missing RPMs in AlmaLinux containers without signing or write privileges.
+3. Generate a new temporary OpenPGP key inside the GitHub-hosted publishing job.
+4. Sign complete RPM releases, sign each manifest using Sigstore keyless signing,
+   and publish the manifest, its signature bundle, public key and RPM/SRPM assets.
+5. Verify the Sigstore identity and manifest checksums for every selected release.
+   Verify RPM signatures against each release's authenticated public key.
+6. Generate and OpenPGP-sign all repository metadata. Export only the public
+   keyring containing the current metadata key and selected RPM signing keys.
+   Authenticate that public keyring using Sigstore.
+7. Delete the runner's private keyring and deploy the static Pages artifact.
 
-A failed build or verification preserves the previously deployed Pages site.
-Automatic cloud builds do not automatically sign or publish RPMs.
-
-The website uses one shared signing identity for RPMs and signed metadata.
-DNF checks both (`gpgcheck=1`, `repo_gpgcheck=1`).
+The verified keyring is refreshed by clients whenever metadata keys change.
+A failed verification prevents publishing new metadata. No signing host is
+maintained by the repository operator. Existing deployments are retained
+when the workflow fails.
 
 ## Storage
 
 * RPM and SRPM files: GitHub Releases, versioned by package/version/revision.
 * Pages: only gzip-compressed RPM metadata and small static files.
-* Actions artifacts: seven-day retention.
-* No binaries or SQLite metadata in Pages. The local publisher reports the actual
+* Actions artifacts: two-day retention.
+* No binaries or SQLite metadata in Pages. The publication job reports the actual
   website size and fails above a 900 MiB budget, below Pages' 1 GB limit.
 * Only the selected version per package/channel is present in active metadata.
   Older releases remain available for deliberate manual rollback.

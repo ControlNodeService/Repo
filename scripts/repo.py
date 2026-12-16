@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plan builds, publish signed release assets and assemble a repository catalog."""
+"""Plan builds and publish RPMs with ephemeral OpenPGP signatures and keyless attestations."""
 import argparse
 import hashlib
 import json
@@ -14,6 +14,9 @@ from urllib.parse import quote
 ROOT = Path(__file__).resolve().parents[1]
 CHANNELS = ("lts", "latest", "testing")
 RUNNERS = {"x86_64": "ubuntu-24.04", "aarch64": "ubuntu-24.04-arm"}
+SIGNER = "https://github.com/ControlNodeService/Repo/.github/workflows/publish.yml@refs/heads/main"
+ISSUER = "https://token.actions.githubusercontent.com"
+
 
 
 def run(*args, **kwargs):
@@ -91,7 +94,7 @@ def plan(args):
         current = existing.get(target["tag"])
         if current and not current["draft"]:
             assets = {a["name"] for a in current["assets"]}
-            if not {"manifest.json", "manifest.json.asc"} <= assets:
+            if not {"manifest.json", "manifest.json.sigstore.json", "RPM-GPG-KEY-ControlNode.asc"} <= assets:
                 raise ValueError(f"Incomplete published release: {target['tag']}; bump packaging revision")
             continue
         for p in target["platforms"]:
@@ -117,12 +120,28 @@ def check_key(key):
         raise ValueError("Unexpected signing key")
 
 
-def verify_signature(key, signature, path):
-    result = run("gpg", "--batch", "--status-fd", "1", "--verify", str(signature), str(path),
-                 text=True, stdout=subprocess.PIPE)
-    records = [line.split() for line in result.stdout.splitlines() if line.startswith("[GNUPG:] VALIDSIG ")]
-    if not any(key.upper() in (r[2], r[-1]) for r in records):
-        raise ValueError("Unexpected signature signer")
+def sign_blob(path):
+    run("cosign", "sign-blob", "--yes", "--bundle", str(path) + ".sigstore.json", str(path))
+
+
+def verify_blob(path):
+    run("cosign", "verify-blob", "--bundle", str(path) + ".sigstore.json",
+        "--certificate-identity", SIGNER, "--certificate-oidc-issuer", ISSUER, str(path))
+
+
+def import_release_key(public, manifest):
+    if digest(public) != manifest["public_key_sha256"]:
+        raise ValueError("Release public key hash mismatch")
+    result = run("gpg", "--batch", "--with-colons", "--import-options", "show-only",
+                 "--dry-run", "--import", str(public), text=True, stdout=subprocess.PIPE).stdout
+    records = [row.split(":") for row in result.splitlines()]
+    primary = [records[i+1][9] for i, row in enumerate(records)
+               if row[0] == "pub" and i+1 < len(records) and records[i+1][0] == "fpr"]
+    if primary != [manifest["signing_key"]]:
+        raise ValueError("Unexpected release signing identity")
+    run("gpg", "--batch", "--import", str(public))
+    check_key(primary[0])
+    return primary[0]
 
 
 def check_rpm(path, db, el, arch):
@@ -181,19 +200,22 @@ def publish(args):
                     arch = check_rpm(file, db, platform["el"], platform["arch"])
                     assets.append(dict(filename=name, sha256=digest(file), size=file.stat().st_size,
                                        kind="srpm" if arch in ("src", "nosrc") else "rpm", **platform))
+            public = tmp / "RPM-GPG-KEY-ControlNode.asc"
+            public.write_bytes(run("gpg", "--batch", "--armor", "--export", args.gpg_key, stdout=subprocess.PIPE).stdout)
             manifest = tmp / "manifest.json"
             write_json(manifest, dict(schema=1, **{k: target[k] for k in ("package", "version", "release", "tag", "platforms")}, assets=assets,
-                                      source_commit=os.environ.get("GITHUB_SHA", "")))
-            run("gpg", "--batch", "--yes", "--armor", "--local-user", args.gpg_key, "--detach-sign", str(manifest))
+                                      source_commit=os.environ.get("GITHUB_SHA", ""), signing_key=args.gpg_key, public_key_sha256=digest(public)))
+            sign_blob(manifest)
+            verify_blob(manifest)
             sums = tmp / "SHA256SUMS"
             sums.write_text("".join(f"{a['sha256']}  {a['filename']}\n" for a in assets))
-            payload = [str(tmp / a["filename"]) for a in assets] + [str(manifest), str(manifest) + ".asc", str(sums)]
+            payload = [str(tmp / a["filename"]) for a in assets] + [str(manifest), str(manifest) + ".sigstore.json", str(public), str(sums)]
             if len(payload) > 1000 or any(Path(p).stat().st_size >= 2 * 1024**3 for p in payload):
                 raise ValueError("GitHub release asset limit exceeded")
             if not current:
                 gh("release", "create", tag, "--repo", repo, "--draft", "--latest=false",
                    "--target", os.environ["GITHUB_SHA"], "--title", tag,
-                   "--notes", "Signed binary and source RPMs for ControlNo.de Repo. See manifest.json and SHA256SUMS.")
+                   "--notes", "OpenPGP-signed RPMs with a Sigstore-signed manifest and public key. No private key is retained.")
             else:
                 expected_names = {Path(p).name for p in payload}
                 # Do not silently retain assets from an incompatible failed build.
@@ -221,10 +243,13 @@ def catalog(args):
             raise ValueError(f"Release is not published: {tag}")
         gh("release", "download", tag, "--repo", repo, "--pattern", "manifest.json*",
            "--dir", str(folder), "--clobber")
-        verify_signature(args.gpg_key, folder / "manifest.json.asc", folder / "manifest.json")
+        verify_blob(folder / "manifest.json")
         manifest = json.loads((folder / "manifest.json").read_text())
         if manifest["schema"] != 1 or any(manifest[k] != target[k] for k in ("package", "version", "release", "tag", "platforms")):
             raise ValueError(f"Release manifest mismatch: {tag}")
+        gh("release", "download", tag, "--repo", repo, "--pattern", "RPM-GPG-KEY-ControlNode.asc",
+           "--dir", str(folder), "--clobber")
+        signing_key = import_release_key(folder / "RPM-GPG-KEY-ControlNode.asc", manifest)
         names = set()
         for a in manifest["assets"]:
             name = a["filename"]
@@ -247,7 +272,7 @@ def catalog(args):
             if not any(a["kind"] == "rpm" for a in assets):
                 raise ValueError("Missing platform binaries")
             packages.append(dict(name=target["package"], version=target["version"], release=target["release"],
-                                 channels=target["channels"], **platform, assets=assets))
+                                 channels=target["channels"], signing_key=signing_key, **platform, assets=assets))
     write_json(args.output, dict(schema=1, repository=repo, base_url=args.base_url.rstrip("/"), packages=packages))
 
 
