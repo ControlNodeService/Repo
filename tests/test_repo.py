@@ -1,0 +1,51 @@
+import gzip
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from repo import choose_versions
+from pages import rewrite_primary, COMMON, REPOMD, sha
+
+
+class PlanningTest(unittest.TestCase):
+    def test_channels(self):
+        releases = [{"tag_name": tag, "draft": draft, "prerelease": pre}
+                    for tag, draft, pre in [
+                        ("v7.0.2", False, False), ("v7.7.0", False, False),
+                        ("v7.6", False, False), ("v7.8.0", False, True),
+                        ("v8.0.0", True, False), ("v7.0.10", False, False)]]
+        recipe = {"lts_series": "7.0", "release": 1, "testing": {"version": "7.7.0", "release": 2}}
+        self.assertEqual(choose_versions(recipe, releases), {
+            "lts": ("7.0.10", 1), "latest": ("7.7.0", 1), "testing": ("7.7.0", 2)})
+        recipe["testing"] = None
+        self.assertEqual(choose_versions(recipe, releases)["testing"], ("7.7.0", 1))
+
+
+class MetadataTest(unittest.TestCase):
+    def test_absolute_location_and_recomputed_hashes(self):
+        with tempfile.TemporaryDirectory() as t:
+            directory = Path(t) / "repodata"
+            directory.mkdir()
+            raw = f'<metadata xmlns="{COMMON}" packages="1"><package type="rpm"><name>test</name><location href="test.rpm"/></package></metadata>'.encode()
+            comp = gzip.compress(raw)
+            (directory / "old-primary.xml.gz").write_bytes(comp)
+            (directory / "repomd.xml").write_text(f'<repomd xmlns="{REPOMD}"><data type="primary"><checksum type="sha256">{sha(comp)}</checksum><open-checksum type="sha256">{sha(raw)}</open-checksum><location href="repodata/old-primary.xml.gz"/><size>{len(comp)}</size><open-size>{len(raw)}</open-size></data></repomd>')
+            url = "https://github.com/ControlNodeService/Repo/releases/download/test/test.rpm"
+            rewrite_primary(directory, {"test.rpm": url})
+            data = ET.parse(directory / "repomd.xml").getroot().find(f"{{{REPOMD}}}data")
+            new = Path(t) / data.find(f"{{{REPOMD}}}location").attrib["href"]
+            self.assertEqual(data.find(f"{{{REPOMD}}}checksum").text, sha(new.read_bytes()))
+            raw = gzip.decompress(new.read_bytes())
+            self.assertEqual(data.find(f"{{{REPOMD}}}open-checksum").text, sha(raw))
+            self.assertEqual(data.find(f"{{{REPOMD}}}open-size").text, str(len(raw)))
+            loc = ET.fromstring(raw).find(f".//{{{COMMON}}}location")
+            self.assertEqual(loc.attrib["{http://www.w3.org/XML/1998/namespace}base"] + loc.attrib["href"], url)
+            self.assertFalse((directory / "old-primary.xml.gz").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

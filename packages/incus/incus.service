@@ -1,0 +1,18 @@
+[Unit]
+Description=Incus system container and virtual machine manager
+After=network-online.target lxcfs.service
+Wants=network-online.target lxcfs.service
+[Service]
+Type=simple
+ExecStart=/usr/bin/incusd --group incus-admin
+ExecStartPost=/usr/bin/incusd waitready --timeout=600
+ExecStop=/usr/bin/incusd shutdown --timeout=600
+KillMode=process
+Delegate=yes
+LimitNOFILE=1048576
+TasksMax=infinity
+TimeoutStartSec=600
+TimeoutStopSec=660
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target

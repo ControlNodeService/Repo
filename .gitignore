@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+/out/
+/artifacts/
+/downloads/
+/site/
+/plan.json
+/catalog.json
+*.rpm
+*.tar.xz
+*.secret.asc
