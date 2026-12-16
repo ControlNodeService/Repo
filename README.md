@@ -3,7 +3,9 @@
 Public RPM packaging for Enterprise Linux 9 and 10, initially for Incus.
 Binary and source RPMs are stored in GitHub Releases. GitHub Pages contains
 only signed repository metadata, public keys, configuration files, and an
-installation page.
+installation page. GitHub Actions builds packages without access to any private
+signing key. Signing and publication run on a trusted administrator-controlled
+workstation.
 
 **Status:** initial packaging and build automation. Check the
 [Actions](https://github.com/ControlNodeService/Repo/actions) and
@@ -60,34 +62,39 @@ root-equivalent privileges; grant incus-admin membership only when needed.
 
 ## Initial administrator setup
 
-GitHub Pages and the signing key need one-time configuration. No client-side
-login, private RPM repository token, or extra hosting service is required.
+The signing key stays on your own workstation or trusted signing server.
+**Never upload a private signing key to GitHub, including Actions Secrets.**
+The GitHub repository stores recipes, public keys and signed distributable files.
 
-On a trusted workstation with an administrator-authenticated GitHub CLI
-(`gh`), clone the repository and execute:
+On a trusted unprivileged AlmaLinux workstation or equivalent, install
+`gh`, `git`, `gnupg2`, `rpm`, `rpm-sign`, `createrepo_c`, and `python3`.
+Authenticate the GitHub CLI locally with permission to publish releases,
+push the metadata branch and configure Pages. Set your local Git commit identity.
+Create a separate local RPM GPG signing identity if you do not already have one:
 
 ```sh
-bash scripts/setup.sh /absolute/secure/path/controlnode-rpm.secret.asc
+bash scripts/setup.sh
 ```
 
-The script creates a signing key, preserves its private backup outside the
-checkout, sets the Actions secret `REPO_SIGNING_KEY` and repository variable
-`REPO_SIGNING_FINGERPRINT`, enables Actions-based Pages publication, and
-dispatches the workflow. Do not replace an existing signing identity
-without an explicit rotation and migration plan. The key backup must be
-protected and retained. Neither private key material nor repository
-credentials belong in Git.
+Keep that key in your own GnuPG keyring and retain a protected offline backup.
+Once the [build workflow](https://github.com/ControlNodeService/Repo/actions)
+succeeds, publish its artifacts with:
 
-Alternatively, configure the secret and variable in
-[Actions settings](https://github.com/ControlNodeService/Repo/settings/secrets/actions),
-set the Pages source to GitHub Actions in
-[Pages settings](https://github.com/ControlNodeService/Repo/settings/pages),
-and run the repository workflow. An initial push without credentials
-can build/test RPMs, but will not publish unsigned packages.
+```sh
+bash scripts/publish-local.sh RUN_ID FULL_GPG_FINGERPRINT
+```
+
+The publisher downloads the exact successful main-branch workflow's artifacts,
+signs RPMs and metadata using the local GnuPG agent, publishes Releases,
+and pushes the signed static site to the dedicated `gh-pages` branch.
+It configures GitHub Pages to serve that branch. No private signing
+material is transferred to GitHub. It can also be run by a scheduled job on
+a trusted signing host with appropriate local authentication; unattended signing
+requires a local signing agent or hardware-backed signer configured by the operator.
 
 For `repo.controlno.de`, set the Pages custom domain and create the DNS
 CNAME pointing at `controlnodeservice.github.io`. Enable HTTPS when
-available. The workflow reads the configured Pages base URL automatically.
+available. The local publisher reads the configured Pages base URL automatically.
 
 ## Packaging additional software
 
@@ -124,19 +131,24 @@ RPM with different content under the same version and release.
 
 ## Release pipeline
 
-The daily schedule runs at 03:27 UTC. A push to the package recipes or
+The daily build schedule runs at 03:27 UTC. A push to the package recipes or
 scripts also triggers builds.
 
 1. Resolve stable/LTS/testing versions and freeze a build plan.
-2. Build only missing releases on native x86_64 and arm64 runners in
-   AlmaLinux 9 or 10 containers. Build jobs receive no signing secrets.
-3. Once all required platform builds succeed, sign and verify the RPMs,
-   create complete draft Releases and publish them with signed manifests.
-4. Download and verify release assets against the signed manifest.
-   Generate compressed primary/filelists/other metadata with release URLs
-   in the location base. Sign each repomd.xml.
-5. Deploy Pages only after generation succeeds. A failed build or failed
-   verification preserves the previously deployed Pages site.
+2. Build missing releases on native x86_64 and arm64 runners in AlmaLinux 9
+   or 10 containers. Hosted build jobs have read-only permissions and no
+   private signing keys.
+3. On your own trusted signing workstation, run the local publisher for a
+   successful build. It signs and verifies the RPMs, creates complete draft
+   Releases and publishes them with signed manifests.
+4. Download and verify release assets against the signed manifest. Generate
+   compressed primary/filelists/other metadata with release URLs in the
+   location base. Sign each repomd.xml locally.
+5. Publish the signed metadata to the gh-pages branch after generation
+   succeeds. GitHub Pages serves the already-signed static files.
+
+A failed build or verification preserves the previously deployed Pages site.
+Automatic cloud builds do not automatically sign or publish RPMs.
 
 The website uses one shared signing identity for RPMs and signed metadata.
 DNF checks both (`gpgcheck=1`, `repo_gpgcheck=1`).
@@ -145,8 +157,8 @@ DNF checks both (`gpgcheck=1`, `repo_gpgcheck=1`).
 
 * RPM and SRPM files: GitHub Releases, versioned by package/version/revision.
 * Pages: only gzip-compressed RPM metadata and small static files.
-* Actions artifacts: two-day retention.
-* No binaries or SQLite metadata in Pages. The build reports the actual
+* Actions artifacts: seven-day retention.
+* No binaries or SQLite metadata in Pages. The local publisher reports the actual
   website size and fails above a 900 MiB budget, below Pages' 1 GB limit.
 * Only the selected version per package/channel is present in active metadata.
   Older releases remain available for deliberate manual rollback.
