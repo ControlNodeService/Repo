@@ -14,9 +14,8 @@ BuildRequires: gcc, gcc-c++, make, autoconf, automake, libtool
 BuildRequires: pkgconfig(libuv), pkgconfig(liblz4), pkgconfig(sqlite3)
 BuildRequires: pkgconfig(libacl), pkgconfig(libcap), pkgconfig(libseccomp), pkgconfig(libudev), pkgconfig(lxc) >= 6.0.0
 BuildRequires: golang, gettext, systemd-rpm-macros, patchelf
-Requires: iproute, attr, dnsmasq, nftables, lxcfs, rsync, shadow-utils
+Requires: iproute, attr, dnsmasq, iptables, nftables, ebtables, lxcfs, rsync, shadow-utils
 Requires: squashfs-tools, tar, xdelta, xz, skopeo, lxc >= 6.0.0
-Recommends: iptables, ebtables
 Requires: (container-selinux >= 2.245.0 if selinux-policy)
 Requires(pre): shadow-utils
 %{?systemd_requires}
