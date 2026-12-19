@@ -1,0 +1,18 @@
+{
+  "name": "incus",
+  "upstream": "lxc/incus",
+  "lts_series": "7.0",
+  "release": 2,
+  "testing": null,
+  "platforms": {
+    "el": [
+      "10"
+    ],
+    "arch": [
+      "x86_64",
+      "aarch64"
+    ]
+  },
+  "build_script": "packages/incus/build.sh",
+  "runtime_test_script": "packages/incus/test-runtime.sh"
+}
